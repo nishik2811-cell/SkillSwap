@@ -27,7 +27,6 @@ export default function Onboarding() {
     if (step === 0 && !f.fullName.trim()) return setErr('Please enter your name.');
     if (step < STEPS.length - 1) return setStep(step + 1);
     const bad = validatePrefs(f); if (bad) return setErr(bad);
-    if (!Object.keys(f.learner).length && !Object.keys(f.mentor).length) return setErr('Pick at least one skill to learn or to mentor, so we can match you.');
     setBusy(true);
     try {
       const { profile, prefs } = toPayloads(f, true);
