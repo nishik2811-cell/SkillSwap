@@ -7,9 +7,10 @@ import { Alert, Field } from '../components/UI.jsx';
 const GOOGLE_ERRORS = { google_cancelled: 'Google sign-in was cancelled.', google_failed: 'Google sign-in did not work. Please try again.', google_unverified: 'Google says that email address is not verified.',
   google_not_configured: 'Google sign-in is not set up yet.', account_inactive: 'This account is not active.' };
 
-// "Continue with Google" appears only when the server has Google credentials.
+// "Continue with Google" shows by default and hides only when the server answers that it has no Google credentials:
+// a sleeping API (Render free tier takes ~1 min to wake) must not make the button vanish.
 function GoogleButton() {
-  const [on, setOn] = useState(false);
+  const [on, setOn] = useState(true);
   useEffect(() => { api('/auth/providers').then((r) => setOn(!!r.google)).catch(() => {}); }, []);
   if (!on) return null;
   return <><div className="or"><span>or</span></div>
