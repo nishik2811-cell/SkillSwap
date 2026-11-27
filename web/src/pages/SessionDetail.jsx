@@ -30,20 +30,21 @@ export default function SessionDetail() {
   const t0 = new Date(s.startsAt).getTime(), now = Date.now();
   const started = t0 <= now, open = s.status === 'scheduled' && now < t0 + s.durationMin * 60e3, b = s.myBooking; // a live session can still be joined until it ends
   const completable = now >= t0 + (s.durationMin * 60e3) / 3; // the mentor is paid once a third of the session has passed
+  const pr = s.paymentRequest, payBy = new Date(s.startsAt).toLocaleDateString([], { day: 'numeric', month: 'short' }); // a chat payment request: no class time, startsAt = link expiry
   return <div className="wrap stack sdetail">
     <header className="sd-head">
-      <div className="sd-date"><b>{String(new Date(s.startsAt).getDate()).padStart(2, '0')}</b><span>{new Date(s.startsAt).toLocaleDateString([], { month: 'short', weekday: 'short' }).toUpperCase()}<br />{new Date(s.startsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></div>
+      {pr ? <div className="sd-date"><b>₹</b><span>PAYMENT</span></div> : <div className="sd-date"><b>{String(new Date(s.startsAt).getDate()).padStart(2, '0')}</b><span>{new Date(s.startsAt).toLocaleDateString([], { month: 'short', weekday: 'short' }).toUpperCase()}<br />{new Date(s.startsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></div>}
       <div className="sd-main">
-        <p className="sd-kicker">{s.visibility === 'private' ? 'Private · ' : ''}{s.kind === 'group' ? `Group · ${s.capacity} seats` : 'One-on-one'} · {s.skill} · {s.durationMin} min{s.status !== 'scheduled' ? ` · ${s.status}` : ''}</p>
+        <p className="sd-kicker">{pr ? `Payment request${s.status === 'scheduled' ? ` · pay by ${payBy}` : ` · ${s.status === 'completed' ? 'paid' : s.status}`}` : <>{s.visibility === 'private' ? 'Private · ' : ''}{s.kind === 'group' ? `Group · ${s.capacity} seats` : 'One-on-one'} · {s.skill} · {s.durationMin} min{s.status !== 'scheduled' ? ` · ${s.status}` : ''}</>}</p>
         <h1>{s.title}</h1>
         <div className="row sd-mentor"><Avatar user={s.mentor} /><div>with <Link to={`/u/${s.mentor.username}`}><b>{s.mentor.fullName}</b></Link>{s.mentor.rating.count > 0 && <div className="hint">★ {s.mentor.rating.avg.toFixed(1)} · {s.mentor.rating.count} reviews</div>}</div></div>
       </div>
       <div className="sd-price"><b>{priceOf(s)}</b>
         {s.pricing === 'paid' && cfg && !s.isMentor && <span>+ {inr(feesFor(s.pricePaise, cfg).fee)} fee + {inr(feesFor(s.pricePaise, cfg).gst)} GST</span>}
-        {s.seatsLeft != null && <span>{s.seatsLeft} seat{s.seatsLeft === 1 ? '' : 's'} left</span>}</div>
+        {s.seatsLeft != null && !pr && <span>{s.seatsLeft} seat{s.seatsLeft === 1 ? '' : 's'} left</span>}</div>
     </header>
     {s.description && <p style={{ whiteSpace: 'pre-wrap' }}>{s.description}</p>}
-    {s.status === 'scheduled' && <div><a className="btn small ghost" href={`/api/v1/sessions/${id}/calendar.ics`} download>Add to calendar</a></div>}
+    {s.status === 'scheduled' && !pr && <div><a className="btn small ghost" href={`/api/v1/sessions/${id}/calendar.ics`} download>Add to calendar</a></div>}
     {s.status === 'cancelled' && <Alert>This session was cancelled{s.cancelReason ? `: ${s.cancelReason}` : '.'}</Alert>}
     <Alert>{err}</Alert>
 
@@ -51,13 +52,14 @@ export default function SessionDetail() {
       {b && <div className="row" style={{ gap: 10 }}><b>Your booking</b><span className={`tag bk-${b.status}`}>{STATUS_TEXT[b.status]}</span></div>}
       {(!b || b.status === 'cancelled') && open && s.seatsLeft > 0 && <>
         <input aria-label="Note to the mentor" placeholder="Note to the mentor (optional)" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
-        <div><button className="btn accent" disabled={busy} onClick={() => act(() => api(`/sessions/${id}/book`, { method: 'POST', body: { note } }))}>{s.autoAccept ? (s.pricing === 'free' ? 'Book your seat' : 'Reserve a seat') : 'Request to join'}</button><p className="hint" style={{ margin: '10px 0 0' }}>{s.seatsLeft} seat{s.seatsLeft === 1 ? '' : 's'} left{s.autoAccept ? ' · instant booking' : ' · the mentor approves requests'}</p></div></>}
+        <div><button className="btn accent" disabled={busy} onClick={() => act(() => api(`/sessions/${id}/book`, { method: 'POST', body: { note } }))}>{pr ? 'Continue to payment' : s.autoAccept ? (s.pricing === 'free' ? 'Book your seat' : 'Reserve a seat') : 'Request to join'}</button><p className="hint" style={{ margin: '10px 0 0' }}>{s.seatsLeft} seat{s.seatsLeft === 1 ? '' : 's'} left{s.autoAccept ? ' · instant booking' : ' · the mentor approves requests'}</p></div></>}
       {(!b || b.status === 'cancelled') && open && s.seatsLeft === 0 && <div className="muted">This session is full.</div>}
-      {b?.status === 'confirmed' && s.status === 'scheduled' && <RoomButton sessionId={s.id} />}
+      {b?.status === 'confirmed' && s.status === 'scheduled' && !pr && <RoomButton sessionId={s.id} />}
+      {pr && b?.status === 'completed' && <div className="hint ok">Paid. <Link to="/wallet">See receipt</Link></div>}
       {b?.status === 'awaiting_payment' && open && <PayButton bookingId={b.id} title={s.title} amountPaise={s.pricePaise} onPaid={load} />}
       {b?.status === 'confirmed' && s.pricing === 'paid' && <div className="hint">Paid. <Link to="/wallet">See receipt</Link> · Full refund if you cancel at least {windowText(cfg?.refundWindowMinutes ?? 45)} before the start. <Link to="/refunds">Refund policy</Link></div>}
       {b && ['requested', 'awaiting_payment', 'confirmed'].includes(b.status) && open && <div><button className="btn small ghost" disabled={busy} onClick={() => window.confirm(b.status === 'confirmed' && s.pricing === 'paid' ? `Cancel your booking? You get a full refund only if the session starts in ${windowText(cfg?.refundWindowMinutes ?? 45)} or more.` : 'Cancel your booking?') && act(() => api(`/bookings/${b.id}/cancel`, { method: 'POST', body: {} }))}>Cancel booking</button></div>}
-      {b?.status === 'completed' && !b.reviewed && <ReviewForm bookingId={b.id} who={s.mentor.fullName} onDone={load} />}
+      {b?.status === 'completed' && !b.reviewed && !pr && <ReviewForm bookingId={b.id} who={s.mentor.fullName} onDone={load} />}
       {b?.reviewed && <div className="hint ok">Thanks for your review.</div>}
     </section>}
 
@@ -71,13 +73,14 @@ export default function SessionDetail() {
               {x.status === 'requested' && open && <><button className="btn small accent" disabled={busy} onClick={() => act(() => api(`/bookings/${x.id}/accept`, { method: 'POST', body: {} }))}>Accept</button><button className="btn small ghost" disabled={busy} onClick={() => act(() => api(`/bookings/${x.id}/reject`, { method: 'POST', body: {} }))}>Decline</button></>}
               {['awaiting_payment', 'confirmed'].includes(x.status) && open && <button className="btn small ghost" disabled={busy} onClick={() => window.confirm(`Remove ${x.learner.fullName}?`) && act(() => api(`/bookings/${x.id}/cancel`, { method: 'POST', body: {} }))}>Remove</button>}
             </div></div>
-          {x.status === 'completed' && !x.reviewed && <ReviewForm bookingId={x.id} who={x.learner.fullName} onDone={load} />}
+          {x.status === 'completed' && !x.reviewed && !pr && <ReviewForm bookingId={x.id} who={x.learner.fullName} onDone={load} />}
         </div>)}
       </section>
-      {s.status === 'scheduled' && <section className="card stack"><h3>Invite connections</h3>
+      {s.status === 'scheduled' && !pr && <section className="card stack"><h3>Invite connections</h3>
         <p className="hint" style={{ marginTop: 0 }}>{s.visibility === 'private' ? 'Only people you invite can see and book this session.' : 'They get a notification with a link to book.'}</p>
         <InviteConnections url={`/sessions/${s.id}/invites`} /></section>}
-      {s.status === 'scheduled' && <section className="card stack"><h3>Manage</h3>
+      {s.status === 'scheduled' && pr && <div><button className="btn ghost" disabled={busy} onClick={() => window.confirm('Withdraw this payment request?') && act(() => api(`/sessions/${id}/cancel`, { method: 'POST', body: { reason: 'Payment request withdrawn' } }))}>Withdraw request</button></div>}
+      {s.status === 'scheduled' && !pr && <section className="card stack"><h3>Manage</h3>
         <RoomButton sessionId={s.id} host />
         <Reschedule s={s} act={act} busy={busy} />
         <div className="row">

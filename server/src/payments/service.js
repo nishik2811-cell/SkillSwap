@@ -62,12 +62,15 @@ export async function finalizePaid({ orderId, paymentId, amountPaise, currency, 
       await conn.query("UPDATE payments SET status = 'failed', failure_reason = 'amount_mismatch' WHERE id = ?", [p.id]);
       out.mismatch = true; return;
     }
-    const [[s0]] = await conn.query('SELECT s.id, s.status, s.title FROM bookings b JOIN learning_sessions s ON s.id = b.session_id WHERE b.id = ?', [p.booking_id]);
+    const [[s0]] = await conn.query('SELECT s.id, s.status, s.title, s.payment_request FROM bookings b JOIN learning_sessions s ON s.id = b.session_id WHERE b.id = ?', [p.booking_id]);
     await conn.query('SELECT id FROM learning_sessions WHERE id = ? FOR UPDATE', [s0.id]); // same order as booking code: session, then booking
     const [[b]] = await conn.query('SELECT * FROM bookings WHERE id = ? FOR UPDATE', [p.booking_id]);
     await conn.query("UPDATE payments SET status = 'paid', gateway_payment_id = ?, method = ?, paid_at = NOW(), failure_reason = NULL WHERE id = ?", [paymentId, method || null, p.id]);
     const live = b.status === 'awaiting_payment' && s0.status === 'scheduled';
-    if (live) await conn.query("UPDATE bookings SET status = 'confirmed' WHERE id = ?", [b.id]);
+    if (live && s0.payment_request) { // nothing to attend: the request is fulfilled the moment it's paid
+      await conn.query("UPDATE bookings SET status = 'completed' WHERE id = ?", [b.id]);
+      await conn.query("UPDATE learning_sessions SET status = 'completed' WHERE id = ?", [s0.id]);
+    } else if (live) await conn.query("UPDATE bookings SET status = 'confirmed' WHERE id = ?", [b.id]);
     out.confirmed = live; out.needsRefund = !live; // money arrived for a seat that no longer exists: give it back
     info = { p, title: s0.title, bookingId: b.id, sessionId: s0.id };
   });

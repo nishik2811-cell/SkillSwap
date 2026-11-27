@@ -5,6 +5,7 @@ import { pool } from './src/db.js';
 import { sent } from './src/auth/mail.js';
 import * as gw from './src/payments/razorpay.js';
 import { expireUnpaidBookings, retryFailedRefunds } from './src/payments/service.js';
+import { settlePastSessions } from './src/sessions/routes.js';
 
 // These tests inject their own fake gateway and keys. Never let a developer's real .env keys leak in (or let this suite reach the real gateway).
 for (const k of ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET']) delete process.env[k];
@@ -276,4 +277,40 @@ test('payout method: validated, owner only, never on a public profile, used by p
   assert.equal((await call('/payouts', 'POST', { amountPaise: 1_000_000 }, a)).body.error, 'insufficient_balance'); // got past the method: it's on file
   assert.equal((await call('/me/payout-method', 'DELETE', null, a)).status, 200);
   assert.equal((await call('/me/payout-method', 'GET', null, a)).body.method, null);
+});
+
+test('past sessions settle themselves: mentor joined => completed and paid; mentor never joined => cancelled and learner refunded', async () => {
+  const paid = async (n) => { const s = await setup(n); const o = (await startPay(s.learner, await s.bid(s.learner))).body; await call('/payments/verify', 'POST', customerPays(o.orderId), s.learner); return s; };
+  const held = await paid('sh'), noShow = await paid('sn'), recent = await paid('sr');
+  const [{ insertId: room }] = await pool.query("INSERT INTO meeting_rooms (code, session_id, host_id, title) SELECT 'set-' || substr(md5(random()::text),1,7), id, mentor_id, title FROM learning_sessions WHERE id = ?", [held.sid]);
+  await pool.query("INSERT INTO meeting_participants (room_id, user_id, role, status, first_joined_at) SELECT ?, mentor_id, 'host', 'left', NOW() FROM learning_sessions WHERE id = ?", [room, held.sid]);
+  for (const s of [held, noShow]) await pool.query('UPDATE learning_sessions SET starts_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 4 HOUR) WHERE id = ?', [s.sid]);
+  await pool.query('UPDATE learning_sessions SET starts_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 90 MINUTE) WHERE id = ?', [recent.sid]); // ended 30 min ago: mentor can still press Complete
+  await settlePastSessions(); await settlePastSessions(); // twice: the second run must change nothing
+  const st = async (s) => (await row('SELECT status FROM learning_sessions WHERE id = ?', [s.sid])).status;
+  assert.deepEqual([await st(held), await st(noShow), await st(recent)], ['completed', 'cancelled', 'scheduled']);
+  assert.equal((await call('/earnings', 'GET', null, held.mentor)).body.summary.availablePaise, 50000);
+  const e = (await call('/earnings', 'GET', null, noShow.mentor)).body.summary; assert.deepEqual([e.pendingPaise, e.availablePaise], [0, 0]);
+  const refunds = (await pool.query("SELECT r.amount_paise, r.initiated_by FROM refunds r JOIN payments p ON p.id = r.payment_id JOIN bookings b ON b.id = p.booking_id WHERE b.session_id = ?", [noShow.sid]))[0];
+  assert.deepEqual(refunds.map((r) => [Number(r.amount_paise), r.initiated_by]), [[55900, 'system']]); // everything back, fees included, exactly once
+  assert.ok((await notes(noShow.learner)).includes('session_cancelled')); assert.ok((await notes(noShow.mentor)).includes('session_cancelled'));
+});
+
+test('chat payment request: amount only, paid => money available at once; unpaid => expires after a week', async () => {
+  const mentor = await makeUser('prm', true), l = await makeUser('prl'), l2 = await makeUser('prl2');
+  const mk = (who) => call('/sessions', 'POST', { title: 'Logo work', skillId: GUITAR, pricePaise: 30000, invite: [who.username], paymentRequest: true }, mentor);
+  assert.equal((await call('/sessions', 'POST', { title: 'Two payers', skillId: GUITAR, pricePaise: 30000, invite: [l.username, l2.username], paymentRequest: true }, mentor)).status, 400);
+  for (const who of [l, l2]) await pool.query("INSERT INTO connections (requester_id, addressee_id, status) SELECT m.id, x.id, 'accepted' FROM users m, users x WHERE m.username = ? AND x.username = ?", [mentor.username, who.username]); // they're chatting, so connected
+  const sid = (await mk(l)).body.id, sid2 = (await mk(l2)).body.id; assert.ok(sid && sid2); // two at once: no "overlap" between requests
+  const s = (await call(`/sessions/${sid}`, 'GET', null, l)).body; assert.equal(s.paymentRequest, true); assert.equal(s.visibility, 'private');
+  assert.equal((await call(`/sessions/${sid}`, 'GET', null, l2)).status, 404); // only the person asked can see it
+  assert.equal((await call(`/sessions/${sid}/book`, 'POST', {}, l)).body.status, 'awaiting_payment');
+  const b = (await call(`/sessions/${sid}`, 'GET', null, l)).body.myBooking.id, o = (await startPay(l, b)).body;
+  assert.equal((await call('/payments/verify', 'POST', customerPays(o.orderId), l)).body.confirmed, true);
+  assert.equal((await row('SELECT status FROM learning_sessions WHERE id = ?', [sid])).status, 'completed');
+  const e = (await call('/earnings', 'GET', null, mentor)).body.summary; assert.deepEqual([e.availablePaise, e.pendingPaise], [30000, 0]);
+  await pool.query("UPDATE learning_sessions SET starts_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY) WHERE id = ?", [sid2]); // the week ran out unpaid
+  await settlePastSessions();
+  assert.equal((await row('SELECT status, cancel_reason FROM learning_sessions WHERE id = ?', [sid2])).cancel_reason, 'Payment request expired');
+  assert.equal((await row('SELECT status FROM learning_sessions WHERE id = ?', [sid])).status, 'completed'); // the paid one is untouched
 });

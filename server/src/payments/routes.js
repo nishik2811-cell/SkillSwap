@@ -71,14 +71,14 @@ const shape = (p, viewerId, refunds = []) => {
   return {
     id: p.id, receiptNo: ['paid', 'refunded'].includes(p.status) ? receiptNo(p) : null, status: p.status, amountPaise: p.amount_paise, currency: p.currency, method: p.method,
     paidAt: iso(p.paid_at), createdAt: iso(p.created_at), failureReason: mine ? p.failure_reason : undefined, gatewayPaymentId: p.gateway_payment_id,
-    session: { id: p.session_id, title: p.title, startsAt: iso(p.starts_at) }, bookingId: p.booking_id,
+    session: { id: p.session_id, title: p.title, startsAt: iso(p.starts_at), paymentRequest: !!p.payment_request }, bookingId: p.booking_id,
     learner: { username: p.l_username, fullName: p.l_full_name }, mentor: { username: p.m_username, fullName: p.m_full_name },
     // the learner sees what they paid for (price + fee + GST); the mentor sees only what they receive
     ...(mine ? { pricePaise: p.mentor_net_paise, platformFeePaise: p.platform_fee_paise, gstPaise: p.gst_paise, commissionPercent: Number(p.commission_percent) } : { mentorNetPaise: p.mentor_net_paise }),
     refunds: refunds.map((r) => ({ id: r.id, amountPaise: r.amount_paise, status: r.status, reason: r.reason, createdAt: iso(r.created_at), processedAt: iso(r.processed_at) })),
   };
 };
-const PAY_SELECT = `SELECT p.*, s.id session_id, s.title, s.starts_at, l.username l_username, l.full_name l_full_name, m.username m_username, m.full_name m_full_name
+const PAY_SELECT = `SELECT p.*, s.id session_id, s.title, s.starts_at, s.payment_request, l.username l_username, l.full_name l_full_name, m.username m_username, m.full_name m_full_name
   FROM payments p JOIN bookings b ON b.id = p.booking_id JOIN learning_sessions s ON s.id = b.session_id JOIN users l ON l.id = p.learner_id JOIN users m ON m.id = p.mentor_id`;
 const refundsFor = async (ids) => (ids.length ? (await pool.query('SELECT * FROM refunds WHERE payment_id IN (?) ORDER BY id', [ids]))[0] : []);
 

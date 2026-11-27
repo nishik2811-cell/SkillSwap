@@ -40,7 +40,7 @@ const handle = (fn) => wrap(async (req, res) => { try { await fn(req, res); } ca
 const shape = (s, extra = {}) => ({
   id: s.id, title: s.title, description: s.description, startsAt: iso(s.starts_at), endsAt: iso(new Date(s.starts_at).getTime() + s.duration_min * 60_000), durationMin: s.duration_min,
   capacity: s.capacity, kind: s.capacity > 1 ? 'group' : 'individual', pricing: s.pricing, pricePaise: s.price_paise, autoAccept: !!s.auto_accept, status: s.status,
-  cancelReason: s.cancel_reason, skill: s.skill, skillId: s.skill_id, visibility: s.visibility || 'public', ...extra,
+  cancelReason: s.cancel_reason, skill: s.skill, skillId: s.skill_id, visibility: s.visibility || 'public', paymentRequest: !!s.payment_request, ...extra,
 });
 
 // ---------- create / browse ----------
@@ -50,17 +50,23 @@ const createSchema = z.object({
   pricing: z.enum(['free', 'paid']).default('free'), pricePaise: z.number().int().min(100).max(10_000_000).optional(), autoAccept: z.boolean().default(false),
   weeks: z.number().int().min(1).max(12).default(1),   // the same session every week for this many weeks
   visibility: z.enum(['public', 'private']).default('public'), invite: z.array(z.string().trim().toLowerCase().min(1).max(40)).max(20).default([]),
+  paymentRequest: z.boolean().default(false),
 }).refine((s) => (s.pricing === 'paid') === (s.pricePaise != null), { message: 'paid sessions need a price; free sessions cannot have one', path: ['pricePaise'] });
 
 async function mentorOverlap(conn, mentorId, startsAt, durationMin, exceptId = 0) {
   const [[o]] = await conn.query(
-    "SELECT id FROM learning_sessions WHERE mentor_id = ? AND status = 'scheduled' AND id <> ? AND starts_at < DATE_ADD(?, INTERVAL ? MINUTE) AND DATE_ADD(starts_at, INTERVAL duration_min MINUTE) > ? LIMIT 1",
+    "SELECT id FROM learning_sessions WHERE mentor_id = ? AND status = 'scheduled' AND NOT payment_request AND id <> ? AND starts_at < DATE_ADD(?, INTERVAL ? MINUTE) AND DATE_ADD(starts_at, INTERVAL duration_min MINUTE) > ? LIMIT 1",
     [mentorId, exceptId, startsAt, durationMin, startsAt]);
   return !!o;
 }
 
+const PAY_LINK_DAYS = 7; // a payment request has no class time: its "start" is simply when the pay link expires
 router.post('/sessions', handle(async (req, res) => {
-  const p = createSchema.safeParse(req.body); if (!p.success) return bad(res, p.error);
+  const body = req.body?.paymentRequest === true
+    ? { ...req.body, startsAt: new Date(Date.now() + PAY_LINK_DAYS * 86_400_000).toISOString(), durationMin: 15, capacity: 1, pricing: 'paid', autoAccept: true, weeks: 1, visibility: 'private' }
+    : req.body;
+  const p = createSchema.safeParse(body); if (!p.success) return bad(res, p.error);
+  if (p.data.paymentRequest && p.data.invite.length !== 1) return res.status(400).json({ error: 'invalid_input' }); // one payer
   const d = p.data, start = new Date(d.startsAt);
   if (start.getTime() < Date.now() + MIN_LEAD_MS) return res.status(400).json({ error: 'must_be_in_future' });
   const [[ms]] = await pool.query('SELECT 1 x FROM mentor_skills WHERE user_id = ? AND skill_id = ?', [req.user.id, d.skillId]);
@@ -71,9 +77,9 @@ router.post('/sessions', handle(async (req, res) => {
     const made = [];
     for (let w = 0; w < d.weeks; w++) {   // all or nothing: one clash rolls the whole series back
       const at = new Date(start.getTime() + w * 7 * 86_400_000);   // ponytail: exactly 7 x 24h apart, so local time moves by an hour across a DST change
-      if (await mentorOverlap(conn, req.user.id, at, d.durationMin)) throw err(409, 'overlaps_another_session');
-      const [r] = await conn.query('INSERT INTO learning_sessions (mentor_id, skill_id, title, description, starts_at, duration_min, capacity, pricing, price_paise, auto_accept, visibility) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-        [req.user.id, d.skillId, d.title, d.description || null, at, d.durationMin, d.capacity, d.pricing, d.pricePaise ?? null, d.autoAccept, d.visibility]);
+      if (!d.paymentRequest && await mentorOverlap(conn, req.user.id, at, d.durationMin)) throw err(409, 'overlaps_another_session');
+      const [r] = await conn.query('INSERT INTO learning_sessions (mentor_id, skill_id, title, description, starts_at, duration_min, capacity, pricing, price_paise, auto_accept, visibility, payment_request) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+        [req.user.id, d.skillId, d.title, d.description || null, at, d.durationMin, d.capacity, d.pricing, d.pricePaise ?? null, d.autoAccept, d.visibility, d.paymentRequest]);
       made.push(r.insertId);
     }
     return made;
@@ -175,6 +181,28 @@ router.patch('/sessions/:id', handle(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// Shared by the mentor's buttons and settlePastSessions. *Tx run inside a transaction holding the session lock.
+async function completeTx(conn, s) {
+  const [learners] = await conn.query("SELECT learner_id FROM bookings WHERE session_id = ? AND status = 'confirmed'", [s.id]);
+  await conn.query("UPDATE bookings SET status = 'completed' WHERE session_id = ? AND status = 'confirmed'", [s.id]);
+  await conn.query("UPDATE bookings SET status = 'cancelled' WHERE session_id = ? AND status IN ('requested','awaiting_payment')", [s.id]); // never confirmed => never attended
+  await conn.query("UPDATE learning_sessions SET status = 'completed' WHERE id = ?", [s.id]);
+  return learners;
+}
+const afterComplete = async (learners, title, sid) => { for (const b of learners) await notify(b.learner_id, { type: 'session_completed', title: `“${title}” is complete`, body: 'How did it go? Leave a review.', link: `/sessions/${sid}` }); };
+async function cancelTx(conn, s, reason) {
+  const learners = await activeBookers(conn, s.id);
+  await conn.query("UPDATE learning_sessions SET status = 'cancelled', cancel_reason = ? WHERE id = ?", [reason, s.id]);
+  await conn.query("UPDATE bookings SET status = 'cancelled' WHERE session_id = ? AND status IN ('requested','awaiting_payment','confirmed')", [s.id]);
+  return learners;
+}
+async function afterCancel(learners, title, sid, refundOpts, body) {
+  for (const b of learners) {
+    await refundForBooking(b.id, refundOpts); // paid learners always get everything back
+    await notify(b.learner_id, { type: 'session_cancelled', title: `“${title}” was cancelled`, body, link: `/sessions/${sid}` });
+  }
+}
+
 router.post('/sessions/:id/cancel', handle(async (req, res) => {
   const p = z.object({ reason: z.string().trim().max(300).optional() }).safeParse(req.body || {}); if (!p.success) return bad(res, p.error);
   let learners = [], title;
@@ -182,14 +210,9 @@ router.post('/sessions/:id/cancel', handle(async (req, res) => {
     const s = await lockSession(conn, Number(req.params.id));
     if (!s || s.mentor_id !== req.user.id) throw err(404, 'not_found');
     if (s.status !== 'scheduled') throw err(409, 'not_cancellable');
-    title = s.title; learners = await activeBookers(conn, s.id);
-    await conn.query("UPDATE learning_sessions SET status = 'cancelled', cancel_reason = ? WHERE id = ?", [p.data.reason || null, s.id]);
-    await conn.query("UPDATE bookings SET status = 'cancelled' WHERE session_id = ? AND status IN ('requested','awaiting_payment','confirmed')", [s.id]);
+    title = s.title; learners = await cancelTx(conn, s, p.data.reason || null);
   });
-  for (const b of learners) {
-    await refundForBooking(b.id, { reason: 'Session cancelled by the mentor', initiatedBy: 'mentor' }); // paid learners always get everything back
-    await notify(b.learner_id, { type: 'session_cancelled', title: `“${title}” was cancelled`, body: p.data.reason || null, link: `/sessions/${req.params.id}` });
-  }
+  await afterCancel(learners, title, req.params.id, { reason: 'Session cancelled by the mentor', initiatedBy: 'mentor' }, p.data.reason || null);
   res.json({ ok: true });
 }));
 
@@ -200,13 +223,9 @@ router.post('/sessions/:id/complete', handle(async (req, res) => {
     if (!s || s.mentor_id !== req.user.id) throw err(404, 'not_found');
     if (s.status !== 'scheduled') throw err(409, 'not_completable');
     if (new Date(s.starts_at).getTime() + (s.duration_min * 60_000) / 3 > Date.now()) throw err(409, 'not_started_yet'); // a third of the session must have passed before the mentor is paid
-    title = s.title;
-    learners = (await conn.query("SELECT learner_id FROM bookings WHERE session_id = ? AND status = 'confirmed'", [s.id]))[0];
-    await conn.query("UPDATE bookings SET status = 'completed' WHERE session_id = ? AND status = 'confirmed'", [s.id]);
-    await conn.query("UPDATE bookings SET status = 'cancelled' WHERE session_id = ? AND status IN ('requested','awaiting_payment')", [s.id]); // never confirmed => never attended
-    await conn.query("UPDATE learning_sessions SET status = 'completed' WHERE id = ?", [s.id]);
+    title = s.title; learners = await completeTx(conn, s);
   });
-  for (const b of learners) await notify(b.learner_id, { type: 'session_completed', title: `“${title}” is complete`, body: 'How did it go? Leave a review.', link: `/sessions/${req.params.id}` });
+  await afterComplete(learners, title, req.params.id);
   res.json({ ok: true });
 }));
 
@@ -338,6 +357,32 @@ router.get('/users/:username/reviews', handle(async (req, res) => {
   res.json({ avg: u.rating_avg == null ? null : Number(u.rating_avg), count: u.rating_count, reviews: await list('mentor'),
     asLearner: { avg: la.avg == null ? null : Number(la.avg), count: la.n, reviews: await list('learner') } });
 }));
+
+// ---------- settle sessions nobody closed (called on a timer by index.js) ----------
+// Once a session's room has closed (2 h after its end, see meetings/routes.js) and the mentor never pressed Complete or Cancel:
+// mentor joined the room => completed (mentor is paid); mentor never joined => cancelled and every learner refunded in full.
+const SETTLE_AFTER_MIN = 120;
+export async function settlePastSessions() {
+  const [due] = await pool.query(`SELECT id FROM learning_sessions WHERE status = 'scheduled' AND starts_at + (duration_min + ${SETTLE_AFTER_MIN}) * INTERVAL '1 minute' < NOW() LIMIT 50`);
+  for (const { id } of due) {
+    let out;
+    try { await inTx(async (conn) => {
+      const s = await lockSession(conn, id); if (s?.status !== 'scheduled') return; // the mentor (or another instance) got there first
+      const [[held]] = await conn.query('SELECT 1 x FROM meeting_participants p JOIN meeting_rooms r ON r.id = p.room_id WHERE r.session_id = ? AND p.user_id = ? AND p.first_joined_at IS NOT NULL', [s.id, s.mentor_id]);
+      if (s.payment_request) out = { expired: true, s, learners: await cancelTx(conn, s, 'Payment request expired') }; // paid ones are already completed
+      else out = held ? { done: true, s, learners: await completeTx(conn, s) } : { done: false, s, learners: await cancelTx(conn, s, 'The mentor did not join the session') };
+    }); } catch (e) { console.error('settle failed', id, e.message); continue; }
+    if (!out) continue;
+    const { s, learners } = out;
+    if (out.expired) await notify(s.mentor_id, { type: 'session_cancelled', title: `Payment request “${s.title}” expired unpaid`, link: `/sessions/${s.id}` });
+    else if (out.done) await afterComplete(learners, s.title, s.id);
+    else {
+      await afterCancel(learners, s.title, s.id, { reason: 'Mentor did not join the session', initiatedBy: 'system' }, 'The mentor did not join, so you have been refunded in full.');
+      await notify(s.mentor_id, { type: 'session_cancelled', title: `“${s.title}” was cancelled`, body: 'You did not join the session room, so learners were refunded.', link: `/sessions/${s.id}` });
+    }
+  }
+  return due.length;
+}
 
 // ---------- reminders (called on a timer by index.js) ----------
 export async function sendReminders() {

@@ -19,7 +19,7 @@ export default function Receipt() {
         <tr><td>Session</td><td>{p.session.title}</td></tr>
         <tr><td>Mentor</td><td>{p.mentor.fullName} (@{p.mentor.username})</td></tr>
         <tr><td>Learner</td><td>{p.learner.fullName} (@{p.learner.username})</td></tr>
-        <tr><td>Session time</td><td>{dt(p.session.startsAt)}</td></tr>
+        {!p.session.paymentRequest && <tr><td>Session time</td><td>{dt(p.session.startsAt)}</td></tr>}
         <tr><td>Payment method</td><td>{(p.method || '—').toUpperCase()}</td></tr>
         <tr><td>Reference</td><td>{p.gatewayPaymentId}</td></tr>
         {p.pricePaise != null && <><tr><td>Session price</td><td>{rupees(p.pricePaise)}</td></tr><tr><td>Platform fee ({p.commissionPercent}%)</td><td>{rupees(p.platformFeePaise)}</td></tr>
