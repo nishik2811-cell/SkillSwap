@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, errorText } from '../api.js';
 import { Alert } from '../components/UI.jsx';
+import { useAuth } from '../auth.jsx';
 import PersonCard from '../components/PersonCard.jsx';
 import { LEVELS, LANGUAGES, DAYS, cap, useSkills, sessionGet, sessionSet } from '../lib.js';
 import './discover.css';
@@ -10,7 +11,7 @@ const SORTS = [['best', 'Best match'], ['rating', 'Highest rated'], ['price_asc'
 const FORMATS = { one_on_one: 'One-on-one', group: 'Group / workshop' };
 
 export default function Discover() {
-  const [sp, setSp] = useSearchParams(); const skills = useSkills();
+  const [sp, setSp] = useSearchParams(); const skills = useSkills(); const { user } = useAuth();
   // Best Match is the default. A manual choice is remembered only for this browsing session (sessionStorage).
   const sort = sp.get('sort') || sessionGet('ss.sort', 'best');
   const role = sp.get('role') || 'mentor';
@@ -86,7 +87,7 @@ export default function Discover() {
       )}
 
       <Alert>{err}</Alert>
-      {data?.hint === 'add_skills' && <Alert kind="ok">Add skills to your profile in <a href="/settings">Settings</a> and we'll rank people by how well they fit you.</Alert>}
+      {data?.hint === 'add_skills' && user?.role !== 'admin' && <Alert kind="ok">Add skills to your profile in <a href="/settings">Settings</a> and we'll rank people by how well they fit you.</Alert>}
       {!data && !err && <div className="crate">{[1, 2, 3].map((i) => <div key={i} className="skeleton" style={{ height: 300 }} />)}</div>}
       {data && users.length === 0 && <div className="empty"><h3>No matches yet</h3><p>Try removing a filter, or check back as more people join.</p></div>}
       <div className="crate">{users.map((u) => <PersonCard key={u.username} u={u} role={role} />)}</div>
