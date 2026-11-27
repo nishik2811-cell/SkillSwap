@@ -105,7 +105,7 @@ test('a session room is gated by a CONFIRMED booking and by time; the client can
   const ok = await call(`/rooms/${code}/join`, 'POST', {}, paid); assert.equal(ok.body.status, 'admitted'); assert.equal(jwt(ok.body.token).video.roomAdmin, false); // session rooms skip the waiting room: the booking IS the approval
   // long after it ended: closed again
   await pool.query('UPDATE learning_sessions SET starts_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 6 HOUR) WHERE id = ?', [sid]);
-  assert.equal((await call(`/rooms/${code}/join`, 'POST', {}, paid)).body.error, 'not_open_yet');
+  assert.equal((await call(`/rooms/${code}/join`, 'POST', {}, paid)).body.error, 'meeting_ended');
 });
 
 test('a host invites only their connections; the room can carry a start time', async () => {
