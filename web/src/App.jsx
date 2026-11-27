@@ -27,7 +27,7 @@ function Protected({ children }) {
   const { user } = useAuth(); const loc = useLocation();
   if (user === undefined) return <div className="center"><p>Loading…</p></div>;
   if (!user) return <Navigate to="/login" replace />;
-  if (!user.onboardingDone && loc.pathname !== '/onboarding') return <Navigate to="/onboarding" replace />;
+  if (!user.onboardingDone && user.role !== 'admin' && loc.pathname !== '/onboarding') return // admins run the site; they don't need a learner/mentor profile <Navigate to="/onboarding" replace />;
   return children;
 }
 // the server enforces admin on every /admin API call; this only hides the page from everyone else
