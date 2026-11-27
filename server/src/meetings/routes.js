@@ -66,23 +66,27 @@ async function sessionAccess(room, userId) {
   const [[b]] = await pool.query("SELECT 1 x FROM bookings WHERE session_id = ? AND learner_id = ? AND status IN ('confirmed','completed')", [room.session_id, userId]);
   return !!b;
 }
-function windowOpen(room) {
-  if (!room.session_id) return true;
-  const start = new Date(room.starts_at).getTime(), end = start + room.duration_min * 60_000;
-  return Date.now() >= start - OPEN_BEFORE_MIN * 60_000 && Date.now() <= end + OPEN_AFTER_MIN * 60_000;
+const INSTANT_HOURS = 24; // an instant meeting closes a day after it was started
+const closesAt = (room) => room.session_id
+  ? new Date(room.starts_at).getTime() + (room.duration_min + OPEN_AFTER_MIN) * 60_000
+  : new Date(room.created_at).getTime() + INSTANT_HOURS * 3600_000;
+const closed = (room, now = Date.now()) => now > closesAt(room);
+function windowOpen(room, now = Date.now()) {
+  if (closed(room, now)) return false;
+  return !room.session_id || now >= new Date(room.starts_at).getTime() - OPEN_BEFORE_MIN * 60_000;
 }
 
 router.get('/rooms/:code', wrap(async (req, res) => {
   const room = await roomByCode(req.params.code); if (!room) throw err(404, 'not_found');
   const me = await myPart(room.id, req.user.id);
   const [[h]] = await pool.query('SELECT username, full_name, avatar_path FROM users WHERE id = ?', [room.host_id]);
-  res.json({ code: room.code, title: room.title, status: room.status, waitingRoom: !!room.waiting_room, sessionId: room.session_id, host: who(h), myRole: me?.role || null, myStatus: me?.status || null,
+  res.json({ code: room.code, title: room.title, status: closed(room) ? 'ended' : room.status, waitingRoom: !!room.waiting_room, sessionId: room.session_id, host: who(h), myRole: me?.role || null, myStatus: me?.status || null,
     canEnterNow: room.status === 'open' && windowOpen(room), opensAt: room.session_id ? new Date(new Date(room.starts_at).getTime() - OPEN_BEFORE_MIN * 60_000).toISOString() : null });
 }));
 
 router.post('/rooms/:code/join', wrap(async (req, res) => {
   const room = await roomByCode(req.params.code); if (!room) throw err(404, 'not_found');
-  if (room.status === 'ended') throw err(410, 'meeting_ended');
+  if (room.status === 'ended' || closed(room)) throw err(410, 'meeting_ended');
   if (!windowOpen(room)) throw err(403, 'not_open_yet');
   const me = await myPart(room.id, req.user.id), staff = isStaff(me);
   if (me?.status === 'denied' || me?.status === 'removed') throw err(403, 'not_allowed');
@@ -166,10 +170,20 @@ router.post('/rooms/:code/end', wrap(async (req, res) => {
 
 // ---- history ----
 router.get('/rooms', wrap(async (req, res) => {
-  const [rows] = await pool.query(`SELECT r.code, r.title, r.status, r.created_at, r.ended_at, r.scheduled_at, r.session_id, p.role FROM meeting_participants p JOIN meeting_rooms r ON r.id = p.room_id
+  const [rows] = await pool.query(`SELECT r.code, r.title, r.status, r.created_at, r.ended_at, r.scheduled_at, r.session_id, p.role, s.starts_at, s.duration_min, s.status s_status,
+      EXISTS (SELECT 1 FROM meeting_participants q WHERE q.room_id = r.id AND q.first_joined_at IS NOT NULL) anyone_joined
+    FROM meeting_participants p JOIN meeting_rooms r ON r.id = p.room_id LEFT JOIN learning_sessions s ON s.id = r.session_id
     WHERE p.user_id = ? AND (p.first_joined_at IS NOT NULL OR p.role = 'host') ORDER BY r.created_at DESC LIMIT 50`, [req.user.id]);
-  res.json({ rooms: rows.map((r) => ({ code: r.code, title: r.title, status: r.status, role: r.role, sessionId: r.session_id, scheduledAt: r.scheduled_at && new Date(r.scheduled_at).toISOString(), createdAt: new Date(r.created_at).toISOString(), endedAt: r.ended_at && new Date(r.ended_at).toISOString() })) });
+  res.json({ rooms: rows.map((r) => ({ code: r.code, title: r.title, status: roomState(r), role: r.role, sessionId: r.session_id, scheduledAt: r.scheduled_at && new Date(r.scheduled_at).toISOString(), createdAt: new Date(r.created_at).toISOString(), endedAt: r.ended_at && new Date(r.ended_at).toISOString() })) });
 }));
+// History label: 'open' | 'upcoming' | 'ended' | 'missed' (its time passed and nobody ever joined) | 'cancelled'.
+export function roomState(r, now = Date.now()) {
+  if (r.s_status === 'cancelled') return 'cancelled';
+  if (r.status === 'ended') return r.anyone_joined ? 'ended' : 'missed';
+  if (windowOpen(r, now)) return 'open';
+  if (!closed(r, now)) return 'upcoming';
+  return r.anyone_joined ? 'ended' : 'missed';
+}
 
 // The host or a co-host invites people they are connected with: each gets a notification that opens the room.
 router.post('/rooms/:code/invite', wrap(async (req, res) => {

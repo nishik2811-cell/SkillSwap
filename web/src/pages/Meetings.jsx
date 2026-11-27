@@ -3,6 +3,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import { api, errorText } from '../api.js';
 import { Alert } from '../components/UI.jsx';
 
+const STATE = { ended: 'Ended', missed: 'Missed', cancelled: 'Cancelled' };
+
 export default function Meetings() {
   const nav = useNavigate(); const [title, setTitle] = useState(''); const [waiting, setWaiting] = useState(true); const [code, setCode] = useState(''); const [rooms, setRooms] = useState(null); const [err, setErr] = useState('');
   useEffect(() => { api('/rooms').then((r) => setRooms(r.rooms)).catch(() => setRooms([])); }, []);
@@ -22,6 +24,6 @@ export default function Meetings() {
     <section><h3>History</h3>{!rooms && <div className="skeleton" />}{rooms?.length === 0 && <p className="muted">No meetings yet. Sessions you teach or attend show up here once you open their room.</p>}
       {rooms?.map((r) => <div key={r.code} className="row" style={{ justifyContent: 'space-between', borderTop: '1px solid var(--line)', padding: '8px 0' }}>
         <div><b>{r.title}</b><div className="hint" style={{ marginTop: 2 }}>{r.code} · {r.role} · {r.scheduledAt ? `scheduled ${new Date(r.scheduledAt).toLocaleString()}` : new Date(r.createdAt).toLocaleString()}</div></div>
-        {r.status === 'open' ? <Link className="btn small" to={`/room/${r.code}`}>Open</Link> : <span className="chip static">Ended</span>}</div>)}</section>
+        {r.status === 'open' || r.status === 'upcoming' ? <Link className="btn small" to={`/room/${r.code}`}>{r.status === 'open' ? 'Open' : 'Upcoming'}</Link> : <span className={`chip static${r.status === 'missed' ? ' missed' : ''}`}>{STATE[r.status] || 'Ended'}</span>}</div>)}</section>
   </div>;
 }

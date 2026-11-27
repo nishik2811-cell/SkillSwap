@@ -5,6 +5,7 @@ import { app } from './src/app.js';
 import { pool } from './src/db.js';
 import { sent } from './src/auth/mail.js';
 import * as lk from './src/meetings/livekit.js';
+import { roomState } from './src/meetings/routes.js';
 
 const run = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 const srv = app.listen(0), base = `http://127.0.0.1:${srv.address().port}/api/v1`;
@@ -122,4 +123,19 @@ test('a host invites only their connections; the room can carry a start time', a
   assert.equal((await pool.query("SELECT 1 FROM notifications WHERE user_id = ? AND type = 'meeting_invite'", [await id(s)]))[0].length, 0);
   assert.equal((await call(`/rooms/${r.body.code}/invite`, 'POST', { usernames: [h.username] }, f)).body.error, 'not_allowed'); // only host or co-host
   assert.equal((await call(`/rooms/${r.body.code}/invite`, 'POST', { usernames: [] }, h)).status, 400);
+});
+
+test('history labels: missed when a session room passed with nobody joining', () => {
+  const H = 3600_000, now = Date.now(), at = (h) => new Date(now + h * H);
+  const room = (o) => ({ status: 'open', session_id: 1, starts_at: at(-5), duration_min: 60, anyone_joined: false, ...o });
+  assert.equal(roomState(room({}), now), 'missed');
+  assert.equal(roomState(room({ anyone_joined: true }), now), 'ended');
+  assert.equal(roomState(room({ starts_at: at(0) }), now), 'open');
+  assert.equal(roomState(room({ starts_at: at(24) }), now), 'upcoming');
+  assert.equal(roomState(room({ s_status: 'cancelled' }), now), 'cancelled');
+  assert.equal(roomState(room({ status: 'ended', anyone_joined: true }), now), 'ended');
+  const instant = (h, o) => room({ session_id: null, starts_at: null, created_at: at(h), ...o });
+  assert.equal(roomState(instant(-23), now), 'open');
+  assert.equal(roomState(instant(-25, { anyone_joined: true }), now), 'ended');
+  assert.equal(roomState(instant(-25), now), 'missed');
 });

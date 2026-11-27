@@ -41,7 +41,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--ink); outline: n
 .chip { display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border: 2px solid var(--line); border-radius: var(--r-pill); background: var(--surface); font: 500 .95rem var(--font-ui); cursor: pointer; transition: transform .1s; }
 .chip:hover { transform: rotate(-1.5deg) scale(1.04); }
 .chip[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
-.chip.mentor { background: var(--mentor-soft); border-color: transparent; cursor: default; } .chip.learner { background: var(--learner-soft); border-color: transparent; cursor: default; } .chip.static { cursor: default; } .chip.static:hover { transform: none; }
+.chip.mentor { background: var(--mentor-soft); border-color: transparent; cursor: default; } .chip.learner { background: var(--learner-soft); border-color: transparent; cursor: default; } .chip.static { cursor: default; } .chip.missed { color: var(--err); border-color: var(--err); } .chip.static:hover { transform: none; }
 .tag { font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
 .tag.mentor { color: var(--mentor); } .tag.learner { color: var(--learner); }
 .avatar { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; background: var(--paper-2); display: grid; place-items: center; font: 800 1.3rem var(--font-display); flex: none; }
